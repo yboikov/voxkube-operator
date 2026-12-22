@@ -18,7 +18,7 @@ func podAnnotation(t *testing.T, r *VoxClusterReconciler, name, key string) (str
 	return v, ok
 }
 
-// Jetty reads ssl-crl-path only at startup, so a new CRL must roll the pods that check agents against it (#69).
+// Running pods miss Secret volume updates of ssl-crl-path, so a new CRL must roll the pods that check agents against it (#69).
 func TestCRLChangeRollsCompilers(t *testing.T) {
 	ctx := context.Background()
 	for _, withAllowlist := range []bool{true, false} {

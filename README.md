@@ -117,12 +117,12 @@ spec:
   ca:
     storageSize: 2Gi
   server:
-    image: ghcr.io/yboikov/openvox-server:8.18.0
+    image: ghcr.io/yboikov/openvox-server:8.19.0
     replicas: 2
     javaArgs: "-Xms512m -Xmx512m"
   database:
     enabled: true
-    image: ghcr.io/yboikov/openvox-db:8.18.0
+    image: ghcr.io/yboikov/openvox-db:8.19.0
     postgres:
       mode: builtin # ephemeral, dev/demo only; use mode: external (e.g. CloudNativePG) in production
   networking:
@@ -737,7 +737,7 @@ Switching a component off deletes its objects (only those the `VoxCluster` contr
 | Secret (`kubernetes.io/tls`) | `<c>-ca-tls` | **Retained.** `ca.crt`, `ca.key`, `ca.pub` (CA, generated once), `crl.pem` (synced from the CA every reconcile), `tls.crt`, `tls.key`, `tls.pub`: the CA endpoint's certificate `CN=<c>.<ns>.svc`, valid 1 year, re-issued 30 days before expiry or when SANs change. It carries the Puppet `pp_cli_auth` extension: the operator uses it as its client certificate for the CA admin API and OpenVox DB. **Mounted only into the CA pod.** |
 | Secret (`kubernetes.io/tls`) | `<c>-server-tls` | Compiler certificate (`CN=<c>.<ns>.svc`, **no** `pp_cli_auth`), `ca.crt` and `crl.pem` copied from `<c>-ca-tls` (never `ca.key`). Mounted into the compilers, which roll when the CRL changes. |
 | Secret (`kubernetes.io/tls`) | `<c>-db-tls` | OpenVox DB certificate (`CN=<c>-db.<ns>.svc`, no `pp_cli_auth`), `ca.crt`, `crl.pem`. Mounted into OpenVox DB, which rolls on a CRL change only when `database.certificateAllowlist` is set (otherwise it accepts only operator-issued certificates, which are never on the CRL). |
-| PersistentVolumeClaim | `<c>-ca-data` | **Retained.** CA state; reused on restart or restore if `ca_crt.pem` exists. The CA refuses to start (pod log: `FATAL: the CA key on the PVC ... does not match the CA Secret`) when the PVC's CA key differs from the one in `<c>-ca-tls`: restore both from the same backup. |
+| PersistentVolumeClaim | `<c>-ca-data` | **Retained.** CA state; reused on restart or restore if `ca_crt.pem` exists. The CA refuses to start (pod log: `FATAL: the CA key on the PVC ... does not match the CA Secret`) when the PVC's CA key differs from the one in `<c>-ca-tls`: restore both from the same backup. If only `<c>-ca-tls` is lost, the operator reports an error instead of generating a new CA: restore the Secret (its `ca.crt` and `ca.key` are also `ca_crt.pem` and `ca_key.pem` on this PVC). To start over with a new CA, delete the VoxCluster and this PVC. |
 | ConfigMap, StatefulSet, Service | `<c>-ca-config`, `<c>-ca` | CA, port `8140`. |
 | ConfigMap | `<c>-g10k` | `git` mode only. |
 | Secret | `<c>-g10k-git-token` | `authType: githubApp` only. |
@@ -795,6 +795,7 @@ parameters:
   voxkube_cluster: production      # facts.injectKubernetesMetadata
   voxkube_namespace: openvox
   voxkube_node: web-01
+  voxkube_role: webserver          # always set; selects the role-scoped Hiera file
   # noop: true                     # maintenance.globalNoop
 ```
 
@@ -843,7 +844,7 @@ Hiera keys in `nodes_<certname>.yaml` (all wrapped in `Sensitive`; call `.unwrap
 | `Active`, reporting | Reads `/pdb/query/v4/nodes/<certname>`. | `Active` | `True` (`NodeActive`) | 5 min |
 | `Active`, deactivated or expired in OpenVox DB | – (the node's next Puppet run reactivates it) | `Signed` | `False` (`NodeDeactivated`) | 5 min |
 | `Active`, certificate revoked on the CA | – | `Error` | `False` (`CertificateRevokedOnCA`) | on change |
-| `Revoked` | `PUT …/certificate_status/<certname> {"desired_state":"revoked"}` and removes its ENC and Hiera entries. The next `VoxCluster` reconcile copies the new CRL to the compilers and rolls them (annotation `voxkube.io/crl-hash`; Jetty reads the CRL only at startup), so the revoked agent is rejected once the rollout finishes. | `Revoked` | `True` (`CertificateRevoked`) | on change |
+| `Revoked` | `PUT …/certificate_status/<certname> {"desired_state":"revoked"}` and removes its ENC and Hiera entries. The next `VoxCluster` reconcile copies the new CRL to the compilers and rolls them (annotation `voxkube.io/crl-hash`; running pods don't notice an updated Secret volume), so the revoked agent is rejected once the rollout finishes. This also happens while the rest of the reconcile fails, e.g. on missing Git credentials. | `Revoked` | `True` (`CertificateRevoked`) | on change |
 | `Decommissioned` | `PUT /puppet-ca/v1/clean`, then PuppetDB `deactivate node`, then deletes the node's `Certificate`s and removes its ENC and Hiera entries. Clears `lastSeenTime`, `lastReportStatus`, `certificateFingerprint` and `certificateExtensions`. A failed CA or DB step is retried; steps that succeeded aren't repeated. Without the operator's own CA (`ca.enabled: false`) or OpenVox DB, that step counts as done. | `Decommissioned` | `True` (`NodeDecommissioned`), or `False` (`CleanupPending`) while a step is failing | 30 s while a step is failing |
 | *object deleted* | Finalizer `voxkube.io/node-cleanup` runs the CA and DB steps and is released only when both succeeded (`Ready=False`, `CleanupPending` meanwhile). Released without cleanup when the `VoxCluster` is gone or being deleted, or when the `VoxNode` has the annotation `voxkube.io/skip-cleanup: "true"` (for a CA that is lost for good). The node leaves the ENC and Hiera as soon as deletion starts. | – | `False` (`CleanupPending`) while blocked | 30 s |
 | *cluster missing* | – | `Error` | `False` (`ClusterNotFound`) | on cluster change |
@@ -964,7 +965,7 @@ All of these are owned by the `VoxDiscovery` and labelled `app.kubernetes.io/nam
 The compilers use this `hiera.yaml` (global layer, `datadir` `/etc/puppetlabs/puppet/hiera-secrets`), highest priority first:
 
 1. `nodes_%{trusted.certname}.yaml`
-2. `roles_%{role}.yaml` (`role` is the ENC top-scope parameter from `VoxNode.spec.classification.role`)
+2. `roles_%{voxkube_role}.yaml`: `voxkube_role` is an ENC parameter the operator always sets to the machine's role (`classification.role`, else `pp_role`, else `classification.parameters.role`), empty without one. With `nodeClassification.mode: externalHttp` it is the `role` parameter of the external ENC's answer; with `mode: none` the file is selected by `pp_role` in the signed certificate. A `role` fact never selects it.
 3. `common.yaml`
 
 Secrets are selected by these labels and annotations (on `Secret` objects in the `VoxCluster`'s namespace):
@@ -1071,9 +1072,9 @@ Tags of each OpenVox image:
 
 | Tag | Example | Pushed by | Mutable? |
 |---|---|---|---|
-| `<version>` | `8.18.0` | releases, the weekly rebuild | Moves to the newest build of that OpenVox version (the chart uses this tag). |
-| `<version>-<sha>` | `8.18.0-1a2b3c4` | releases and pre-releases | **Immutable.** The image built for that release commit. |
-| `<version>-<YYYYMMDD>` | `8.18.0-20261123` | the weekly rebuild | **Immutable.** The latest release rebuilt with base-image fixes (UBI, Java, openssl). |
+| `<version>` | `8.19.0` | releases, the weekly rebuild | Moves to the newest build of that OpenVox version (the chart uses this tag). |
+| `<version>-<sha>` | `8.19.0-1a2b3c4` | releases and pre-releases | **Immutable.** The image built for that release commit. |
+| `<version>-<YYYYMMDD>` | `8.19.0-20261228` | the weekly rebuild | **Immutable.** The latest release rebuilt with base-image fixes (UBI, Java, openssl). |
 | `<sha>` | `1a2b3c4` | releases and pre-releases | – |
 
 Use an immutable tag or a digest for production GitOps. The weekly rebuild (Mondays) only rebuilds the OpenVox images of the latest release; the operator image is rebuilt only by releases.
@@ -1083,7 +1084,7 @@ Renovate (`renovate.json`) opens one grouped PR when a new OpenVox 8.x release a
 ### Known limitations
 
 - The CA is generated by the operator; importing an existing Puppet CA isn't supported yet. CA rotation is manual.
-- In cluster-wide mode the operator caches all Secrets (needed for the label-based Hiera bridge). Use `--watch-namespace` to limit this.
+- In cluster-wide mode the operator's ClusterRole can read and write Secrets in every namespace (it caches only their metadata). Set `scope.mode: namespace` in the chart values to limit it to one namespace.
 
 #### Scaling limits
 
@@ -1092,7 +1093,8 @@ Estimated from the design, not load-tested. A small installation (up to ~100 mac
 | Limit | Where it starts | What happens | Fix |
 |---|---|---|---|
 | **Hiera Secret size**: node, role and common data, including every cert-manager certificate, key and CA, live in `hieraSecrets.shards` Secrets (default 1). Kubernetes caps each at 1 MiB. | With one shard, roughly **100–150 machines with one certificate each** (≈5–7 KB per certificate, about half with `flatCertificateKeys: false`). Plain secrets are a few hundred bytes per machine, so without certificates it's thousands. | `HieraSecretsCapacity` turns `False` with a Warning event at 80%. Over 100% the operator refuses to write (the previous data stays mounted) and the `Ready` condition says to raise `shards`. | Raise `spec.hieraSecrets.shards` (up to 32, so ~3,000+ machines with a certificate each). |
-| **ENC and Hiera are re-rendered for every node on every VoxNode reconcile** (each VoxNode check, every 5 min, rebuilds the data of all nodes). | Noticeable in the high hundreds, a problem in the thousands (work grows with the square of the node count). | Operator CPU and API traffic grow; reconciles slow down. | Render once per change (debounced, cluster-level), not once per node. |
+| **ENC and Hiera are rendered as a whole**: a change to one `VoxNode` or Hiera Secret re-renders the data of all nodes, and each periodic `VoxNode` check scans the cached `VoxNode` list for duplicate certnames. Check-ins alone don't re-render anything. | In the thousands of machines. | More operator CPU and memory, mostly while many `VoxNode`s change at once. | Give the operator more CPU and memory (`resources` in the chart values). |
+| **ENC size**: all classifications live in one ConfigMap, `<cluster>-enc-nodes`, limited to 1 MiB. | A few thousand machines (a few hundred bytes each). | The operator can't write the ConfigMap; `Ready` shows the error. | Not sharded yet: split the machines over several `VoxCluster`s. |
 | **Compiler capacity**: default 2 pods × 2 JRuby instances (`maxActiveInstances`), 1 GiB heap. One JRuby serves about `runinterval / catalog compile time` agents. | ~500–1000 machines with 30-minute runs and 5–15 s catalogs. | Agent runs queue and time out. | Not a design limit: raise `server.replicas` / autoscaling, or `maxActiveInstances` with ~0.5 GiB more heap per JRuby. |
 
 The CA (one pod, signing only at join and renewal), OpenVox DB (one pod, with an adequately sized PostgreSQL) and `VoxDiscovery` (EndpointSlices of 100) are fine into the thousands.
@@ -1129,7 +1131,7 @@ VoxKube uses [SemVer](https://semver.org/). While the API is `v1alpha1`, minor r
    - **Pre-release** (to test unreleased code): same, with a tag like `v0.3.0-rc.1` and *Set as a pre-release* ticked. `Chart.yaml` doesn't need to change; the chart is packaged as `0.3.0-rc.1`.
 3. CI builds and pushes the images, checks that the tag matches `Chart.yaml`, pushes the chart to `oci://ghcr.io/yboikov/charts`, and attaches the chart package and `voxkube-crds.yaml` to the release (creating it with generated notes if it doesn't exist yet). If the tag doesn't match `Chart.yaml`, the run fails: delete the release and tag, fix `Chart.yaml`, and try again.
 
-**Registry cleanup.** `.github/workflows/ghcr-cleanup.yaml` runs every Sunday. It keeps `latest`, every tag containing a dot (`0.2.1`, `0.2`, `0.3.0-rc.1`, `8.18.0`, `8.18.0-<sha>`, `8.18.0-<YYYYMMDD>`) and the newest 20 `<sha>`-only tags per image, and deletes the rest, including untagged leftovers (never manifests still referenced by a kept image). Run it from the Actions tab with **dry run** (the default for manual runs) to preview.
+**Registry cleanup.** `.github/workflows/ghcr-cleanup.yaml` runs every Sunday. It keeps `latest`, every tag containing a dot (`0.2.1`, `0.2`, `0.3.0-rc.1`, `8.19.0`, `8.19.0-<sha>`, `8.19.0-<YYYYMMDD>`) and the newest 20 `<sha>`-only tags per image, and deletes the rest, including untagged leftovers (never manifests still referenced by a kept image). Run it from the Actions tab with **dry run** (the default for manual runs) to preview.
 
 ### Upgrading
 

@@ -16,6 +16,9 @@ func TestExternalENCScriptStatusHandling(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
+	if _, err := exec.LookPath("ruby"); err != nil {
+		t.Skip("ruby not installed")
+	}
 	dir := t.TempDir()
 	cluster := &openvoxv1alpha1.VoxCluster{Spec: openvoxv1alpha1.VoxClusterSpec{
 		Workflows: openvoxv1alpha1.ClusterWorkflowsSpec{
@@ -55,6 +58,9 @@ exit "${STUB_EXIT:-0}"
 		wantFail         bool
 	}{
 		"classified":   {code: "200", body: "environment: web\n", wantOut: "environment: web"},
+		"no role":      {code: "200", body: "environment: web\n", wantOut: "voxkube_role: ''"},
+		"role":         {code: "200", body: "parameters:\n  role: db\n  voxkube_role: x\n", wantOut: "voxkube_role: db"},
+		"not a hash":   {code: "200", body: "<html>", wantFail: true},
 		"unknown node": {code: "404", body: "not found", wantOut: "environment: production"},
 		"server error": {code: "503", body: "down", wantFail: true},
 		"unreachable":  {code: "000", exit: "7", wantFail: true},
