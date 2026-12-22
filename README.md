@@ -1027,6 +1027,8 @@ Parsed while reconciling and kept in memory (a scrape never reads Secrets):
 | `voxkube_discovery_scraper_certificate_expiry_timestamp_seconds` | `namespace`, `discovery`, `cluster` | Expiry of a `VoxDiscovery`'s operator-minted scraper certificate (`tls.mode: openvoxCA`). |
 | `voxkube_crl_next_update_timestamp_seconds` | `namespace`, `cluster` | `nextUpdate` of the cluster's current CRL. |
 
+A ready-made Grafana dashboard for these metrics (a `GrafanaDashboard` for the Grafana Operator, plus plain JSON) is in [`examples/grafana/`](examples/grafana/).
+
 Example alerts (the chart ships no rules; add them to your own PrometheusRule):
 
 ```promql
