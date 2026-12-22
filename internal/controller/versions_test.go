@@ -41,6 +41,9 @@ func TestPinnedOpenVoxVersionsAreConsistent(t *testing.T) {
 	if server != db {
 		t.Errorf("OpenVox Server (%s) and OpenVoxDB (%s) should be released together on the same version", server, db)
 	}
+	if regexp.MustCompile(`g10k@latest`).MatchString(read("images/openvox-server/Containerfile")) {
+		t.Error("images/openvox-server/Containerfile must pin G10K_VERSION rather than installing g10k@latest")
+	}
 }
 
 // TestChartVersionMatchesAppVersion keeps the chart and operator release in lockstep: the chart's default
