@@ -182,7 +182,7 @@ func TestENCModesMetadataAndReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(enc), "environment: staging") || strings.Contains(string(enc), "voxkube_") {
+	if !strings.Contains(string(enc), "environment: staging") || strings.Contains(string(enc), "voxkube_cluster") {
 		t.Errorf("expected cluster default environment and no metadata, got:\n%s", enc)
 	}
 	conf := renderServerPuppetConf(cluster)
@@ -193,6 +193,9 @@ func TestENCModesMetadataAndReports(t *testing.T) {
 	cluster.Spec.Workflows.NodeClassification.Mode = "none"
 	if strings.Contains(renderServerPuppetConf(cluster), "node_terminus") {
 		t.Error("ENC mode none must not configure an exec node terminus")
+	}
+	if h := renderHieraYAML(cluster); !strings.Contains(h, `"roles_%{trusted.extensions.pp_role}.yaml"`) {
+		t.Errorf("without an ENC the role file must come from the certificate:\n%s", h)
 	}
 }
 

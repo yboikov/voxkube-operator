@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -125,8 +126,40 @@ func TestEffectiveRoleAndENC(t *testing.T) {
 	node.Spec.Classification.Role = ""
 	node.Status.CertificateExtensions = nil
 	enc, _ = RenderVoxNodeENCYAML(node, cluster)
-	if strings.Contains(string(enc), "role:") {
+	if strings.Contains(string(enc), "  role:") {
 		t.Errorf("no role at all must not set $role:\n%s", enc)
+	}
+}
+
+// The role-scoped Hiera file is selected by voxkube_role, which every ENC answer must carry (empty without a role).
+func TestENCAlwaysSetsHieraRole(t *testing.T) {
+	cluster := &openvoxv1alpha1.VoxCluster{ObjectMeta: metav1.ObjectMeta{Name: "openvox", Namespace: "openvox"}}
+	if h := renderHieraYAML(cluster); !strings.Contains(h, `"roles_%{voxkube_role}.yaml"`) || strings.Contains(h, "@ROLE@") {
+		t.Errorf("unexpected hiera.yaml:\n%s", h)
+	}
+	if def := string(renderDefaultENC(cluster)); !strings.Contains(def, `voxkube_role: ""`) {
+		t.Errorf("the default ENC must set an empty voxkube_role:\n%s", def)
+	}
+	raw := func(s string) apiextensionsv1.JSON { return apiextensionsv1.JSON{Raw: []byte(s)} }
+	for name, tc := range map[string]struct {
+		role   string
+		params map[string]apiextensionsv1.JSON
+		want   string
+	}{
+		"no role":                   {want: `voxkube_role: ""`},
+		"classification.role":       {role: "web", want: "voxkube_role: web"},
+		"role parameter":            {params: map[string]apiextensionsv1.JSON{"role": raw(`"db"`)}, want: "voxkube_role: db"},
+		"voxkube_role is ours only": {params: map[string]apiextensionsv1.JSON{"voxkube_role": raw(`"db"`)}, want: `voxkube_role: ""`},
+	} {
+		node := &openvoxv1alpha1.VoxNode{ObjectMeta: metav1.ObjectMeta{Name: "n"}, Spec: openvoxv1alpha1.VoxNodeSpec{
+			Certname: "n.example.com", Classification: openvoxv1alpha1.NodeClassificationSpec{Role: tc.role, Parameters: tc.params}}}
+		enc, err := RenderVoxNodeENCYAML(node, cluster)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(enc), tc.want) {
+			t.Errorf("%s: want %q in:\n%s", name, tc.want, enc)
+		}
 	}
 }
 

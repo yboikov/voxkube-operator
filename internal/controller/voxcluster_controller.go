@@ -42,7 +42,7 @@ const (
 	AnnotationConfigHash = "voxkube.io/config-hash"
 	// AnnotationTLSHash is a hash of the service certificate; changing it restarts the pods that serve it.
 	AnnotationTLSHash = "voxkube.io/tls-hash"
-	// AnnotationCRLHash is a hash of the CRL mounted into a pod. Jetty reads ssl-crl-path only at startup, so a new
+	// AnnotationCRLHash is a hash of the CRL mounted into a pod. Running pods don't notice an updated Secret volume, so a new
 	// CRL (a revoked certificate) rolls the pods that enforce it.
 	AnnotationCRLHash = "voxkube.io/crl-hash"
 	// AnnotationSpecHash records the hash of the desired spec of operator-managed objects.
@@ -145,7 +145,7 @@ func (r *VoxClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: requeue}, nil
 }
 
-func (r *VoxClusterReconciler) reconcileStack(ctx context.Context, cluster *openvoxv1alpha1.VoxCluster, st *clusterState) error {
+func (r *VoxClusterReconciler) reconcileStack(ctx context.Context, cluster *openvoxv1alpha1.VoxCluster, st *clusterState) (retErr error) {
 	logger := log.FromContext(ctx)
 
 	// 0. ENC and Hiera data first, so that a VoxNode change (revoked, decommissioned, deleted, new role) reaches
@@ -197,6 +197,14 @@ func (r *VoxClusterReconciler) reconcileStack(ctx context.Context, cluster *open
 		certExpiry.dropService(cluster.Namespace, cluster.Name, serviceComponentDatabase)
 	}
 
+	// A revocation must reach the running pods even when a later step fails (missing Git or database credentials,
+	// Hiera data over the limit, ...) and the workloads aren't reconciled.
+	defer func() {
+		if retErr != nil {
+			r.rollPodsOnNewCRL(ctx, cluster, st.crlHash)
+		}
+	}()
+
 	// 4. Puppet code delivery (Git/g10k, PVC, image volume or demo code).
 	plan, err := r.reconcileCode(ctx, cluster)
 	if err != nil {
@@ -234,6 +242,29 @@ func (r *VoxClusterReconciler) reconcileStack(ctx context.Context, cluster *open
 		}
 	}
 	return nil
+}
+
+// rollPodsOnNewCRL sets only the CRL hash on the existing compiler Deployment, and on OpenVox DB if it tracks the
+// CRL, leaving the rest of the pod template as it is. Best effort: the caller already returns an error and retries.
+func (r *VoxClusterReconciler) rollPodsOnNewCRL(ctx context.Context, cluster *openvoxv1alpha1.VoxCluster, crlHash string) {
+	if crlHash == "" {
+		return
+	}
+	for _, name := range []string{cluster.Name + "-server", cluster.Name + "-db"} {
+		d := &appsv1.Deployment{}
+		if err := r.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, d); err != nil {
+			continue
+		}
+		current, tracked := d.Spec.Template.Annotations[AnnotationCRLHash]
+		if !tracked || current == crlHash || !metav1.IsControlledBy(d, cluster) {
+			continue
+		}
+		patch := client.MergeFrom(d.DeepCopy())
+		d.Spec.Template.Annotations[AnnotationCRLHash] = crlHash
+		if err := r.Patch(ctx, d, patch); err != nil {
+			log.FromContext(ctx).Info("could not roll pods for the new CRL; will retry", "deployment", name, "reason", err.Error())
+		}
+	}
 }
 
 // updateClusterStatus derives phase and conditions from what the reconcile observed and writes them.

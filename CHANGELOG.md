@@ -9,13 +9,23 @@ GitHub Releases also carry auto-generated notes from merged pull requests.
 ## [Unreleased]
 
 ### Security
-- Revoked agent certificates stayed accepted by running compilers: Jetty reads the CRL only at startup, and the
-  operator relied on an in-place reload. A CRL change (revocation, decommission or deletion of a VoxNode) now rolls the
+- Revoked agent certificates stayed accepted by running compilers: OpenVox Server doesn't notice an updated Secret
+  volume, and the operator relied on its in-place CRL reload. A CRL change (revocation, decommission or deletion of a VoxNode) now rolls the
   compilers through the new pod annotation `voxkube.io/crl-hash`, and OpenVox DB when `database.certificateAllowlist`
   admits extra clients. With the default two compilers and their PodDisruptionBudget this is a zero-downtime rollout
   (#69). **Upgrading rolls the compilers once** (and OpenVox DB if it has an allowlist).
+- A revocation now rolls the compilers even while an unrelated problem (missing Git or database credentials, Hiera data
+  over the size limit) makes the rest of the reconcile fail.
+- OpenVox Server and OpenVox DB 8.19.0 (from 8.18.0), including the `openvoxdb-termini` fix for GHSA-859m-7qpm-85p7. If
+  you pin `server.image` or `database.image`, change both to `8.19.0`.
+- Hardened the selection of role-scoped Hiera data: it uses the new ENC parameter `voxkube_role`, which the operator
+  always sets. **Action needed** if you use `hiera-scope: role` Secrets: the role must come from the VoxNode
+  (`classification.role`), the certificate's `pp_role` or the external ENC. List VoxNodes without one:
+  `kubectl get voxnodes -A -o json | jq -r '.items[] | select((.status.role // "") == "") | .metadata.name'`
 
 ### Fixed
+- A lost `<cluster>-ca-tls` Secret is no longer replaced by a new CA while the CA's volume still exists; that locked out
+  every enrolled agent. The operator now reports how to restore it.
 - Deleting a VoxNode with a reserved certname (`*.svc`, `*.svc.cluster.local`, `ReservedCertname`) no longer calls the
   CA `clean` and OpenVox DB `deactivate` for that name, and no longer waits while paused (#67).
 

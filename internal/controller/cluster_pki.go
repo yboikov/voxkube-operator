@@ -122,6 +122,9 @@ func (r *VoxClusterReconciler) reconcileCAPKI(ctx context.Context, cluster *open
 	changed := !exists
 
 	if len(data["ca.crt"]) == 0 || len(data["ca.key"]) == 0 {
+		if err := r.refuseSecondCA(ctx, cluster, secName); err != nil {
+			return "", "", err
+		}
 		ttl := defaultCATTL
 		if cluster.Spec.CA.TTL != "" {
 			d, err := ParseDurationWithDays(cluster.Spec.CA.TTL)
@@ -211,10 +214,28 @@ func (r *VoxClusterReconciler) reconcileCAPKI(ctx context.Context, cluster *open
 	return secName, hashBytes(data["tls.crt"]), nil
 }
 
+// refuseSecondCA fails when <cluster>-ca-tls lost its CA while the CA data volume of an existing CA is still there.
+// Generating a new CA then would roll the compilers onto a CA no enrolled agent trusts, while the CA pod refuses to
+// start. A PVC the user created up front for a new cluster (no operator annotation, no CA recorded yet) is fine.
+func (r *VoxClusterReconciler) refuseSecondCA(ctx context.Context, cluster *openvoxv1alpha1.VoxCluster, secName string) error {
+	pvc := &corev1.PersistentVolumeClaim{}
+	name := cluster.Name + "-ca-data"
+	if err := r.Get(ctx, types.NamespacedName{Namespace: cluster.Namespace, Name: name}, pvc); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if pvc.Annotations[caSecretRetainNote] != "true" && cluster.Status.CASecretName == "" {
+		return nil
+	}
+	return fmt.Errorf("the CA in Secret %s is missing, but PVC %s holds the data of an existing CA; not generating a new CA, "+
+		"because no enrolled agent would trust it. Restore the Secret from a backup (its ca.crt and ca.key are also ca_crt.pem "+
+		"and ca_key.pem on the PVC). To start over with a new CA, delete the VoxCluster and the PVC", secName, name)
+}
+
 // reconcileWorkloadTLS keeps a workload TLS Secret (owned by the VoxCluster) with its own leaf certificate
 // (no pp_cli_auth), the CA certificate and the current CRL, all taken from <cluster>-ca-tls. The CA key is never
-// copied. It returns a hash of the certificate and one of the CRL; pods roll when either changes, because Jetty in
-// OpenVox Server and OpenVox DB reads ssl-crl-path only at startup (a revoked agent stayed accepted, #69).
+// copied. It returns a hash of the certificate and one of the CRL; pods roll when either changes. OpenVox Server
+// watches ssl-crl-path, but resolves symlinks at startup and so misses Secret volume updates, which swap a symlink
+// (a revoked agent stayed accepted, #69).
 func (r *VoxClusterReconciler) reconcileWorkloadTLS(ctx context.Context, cluster *openvoxv1alpha1.VoxCluster,
 	component, secName, commonName string, sans []string) (certHash, crlHash string, err error) {
 	ca := &corev1.Secret{}

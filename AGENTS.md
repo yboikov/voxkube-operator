@@ -73,9 +73,13 @@ update that section in the same change. Never document a field as working unless
     after that check. A VoxNode's deletion cleanup waits while paused (skip-cleanup excepted).
   - Certificate expiry metrics (`cert_expiry.go`): record into `certExpiry` where a Secret is already read during
     reconcile and forget on delete/disable. `Collect()` must never read the API or parse PEM.
-  - Jetty (OpenVox Server and OpenVox DB) reads `ssl-crl-path` only at startup. A CRL change must roll the pods that
-    check agents (`voxkube.io/crl-hash`): always the compilers, OpenVox DB only with `database.certificateAllowlist`.
-    Never rely on in-place reload; a revoked agent stayed accepted (#69).
+  - A CRL change must roll the pods that check agents (`voxkube.io/crl-hash`): always the compilers, OpenVox DB only
+    with `database.certificateAllowlist`. OpenVox Server does watch `ssl-crl-path`, but it resolves symlinks at startup,
+    so it misses Secret volume updates (a symlink swap) and a revoked agent stayed accepted (#69). In-place reload would
+    need the CRL as a regular file. `rollPodsOnNewCRL` applies the hash even when a later reconcile step fails.
+  - The role-scoped Hiera file is selected by the ENC parameter `voxkube_role`, which every ENC answer must set, empty
+    if there is no role. Never select secrets by a variable the ENC may leave out: Puppet fills those from agent facts.
+  - Never generate a CA when the CA PVC of an existing one is there (`refuseSecondCA`).
   - CA and OpenVox DB mTLS clients come from `mtlsClients` (one per VoxCluster, rebuilt on credential change).
   - A (cluster, certname) is owned by its oldest VoxNode (`certnameOwner`, `servedVoxNodes`). Duplicates never
     sign, revoke, clean or classify, and are deleted without cleanup. `*.svc` certnames are reserved
@@ -154,7 +158,4 @@ update that section in the same change. Never document a field as working unless
 - `sslMode: verify-*` for external PostgreSQL needs the DB CA in the OpenVox DB JVM trust store; there's no
   field for it yet.
 - Build stages pull `golang` from Docker Hub.
-- **Scaling limits (README → "Scaling limits"):**
-  - Every VoxNode reconcile calls the cluster-wide ENC/Hiera refresh, so total work per 5 minutes is O(N²). Fix:
-    move rendering to one debounced, cluster-level step triggered by VoxNode/Secret changes (e.g. enqueue the
-    VoxCluster and render there), and keep VoxNode reconciles to CA/OpenVox DB status only.
+- Scaling limits: README → "Scaling limits" (one ENC ConfigMap, whole-cluster rendering).

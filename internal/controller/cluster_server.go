@@ -28,7 +28,19 @@ const (
 	encModeVoxNode      = "voxnode"
 	encModeExternalHTTP = "externalHttp"
 	encModeNone         = "none"
+
+	// encRoleParam is the ENC parameter that selects the role-scoped Hiera file. The ENC always sets it (empty
+	// without a role): Puppet fills only absent node parameters from facts, so an agent can't supply it.
+	encRoleParam = "voxkube_role"
 )
+
+// hieraRoleParam is the encRoleParam value for the given ENC parameters: their role, or empty.
+func hieraRoleParam(params map[string]interface{}) string {
+	if r, ok := params["role"]; ok && r != nil {
+		return fmt.Sprint(r)
+	}
+	return ""
+}
 
 func encMode(cluster *openvoxv1alpha1.VoxCluster) string {
 	if nc := cluster.Spec.Workflows.NodeClassification; nc != nil && nc.Mode != "" {
@@ -87,6 +99,7 @@ func RenderVoxNodeENCYAML(node *openvoxv1alpha1.VoxNode, cluster *openvoxv1alpha
 	if globalNoop(cluster) {
 		params["noop"] = true
 	}
+	params[encRoleParam] = hieraRoleParam(params)
 
 	classes := node.Spec.Classification.Classes
 	if classes == nil {
@@ -101,7 +114,7 @@ func RenderVoxNodeENCYAML(node *openvoxv1alpha1.VoxNode, cluster *openvoxv1alpha
 
 // renderDefaultENC is returned for certnames without a VoxNode classification.
 func renderDefaultENC(cluster *openvoxv1alpha1.VoxCluster) []byte {
-	params := map[string]interface{}{}
+	params := map[string]interface{}{encRoleParam: ""}
 	if injectMetadata(cluster) {
 		params["voxkube_cluster"] = cluster.Name
 		params["voxkube_namespace"] = cluster.Namespace
@@ -137,13 +150,24 @@ fi
 		if nc := cluster.Spec.Workflows.NodeClassification; nc != nil && nc.ExternalURL != "" {
 			// 200 classifies the node, 404 means "not known there" and falls back to the default; anything else
 			// (5xx, timeout, connection refused) fails the catalog request instead of silently compiling the default.
-			fmt.Fprintf(&b, `BODY=$(mktemp) || exit 1
+			// The answer gets voxkube_role from its own role parameter, like the operator's own ENC data.
+			fmt.Fprintf(&b, `RUBY=/opt/puppetlabs/puppet/bin/ruby
+[ -x "$RUBY" ] || RUBY=ruby
+BODY=$(mktemp) || exit 1
 CODE=$(curl -sS --max-time 10 -o "$BODY" -w '%%{http_code}' %s"/${CERTNAME}") || CODE=000
 case "$CODE" in
   200)
-    cat "$BODY"
+    "$RUBY" -ryaml -rdate -e '
+      doc = YAML.safe_load(STDIN.read, permitted_classes: [Symbol, Date, Time], aliases: true)
+      abort "external ENC did not return a YAML hash" unless doc.is_a?(Hash)
+      params = doc["parameters"]
+      params = {} unless params.is_a?(Hash)
+      doc["parameters"] = params.merge("voxkube_role" => params["role"].to_s)
+      print YAML.dump(doc)
+    ' < "$BODY"
+    RC=$?
     rm -f "$BODY"
-    exit 0
+    exit $RC
     ;;
   404)
     rm -f "$BODY"
@@ -223,7 +247,18 @@ hiera_config = /etc/puppetlabs/puppet/hiera.yaml
 	return b.String()
 }
 
-const hieraYAML = `---
+// renderHieraYAML renders the compilers' global hiera.yaml. The role-scoped file is selected by the ENC's
+// voxkube_role, never by $role, which Puppet takes from a fact when the ENC doesn't set it. Without an ENC (mode
+// none) the only role the server can rely on is pp_role in the signed certificate.
+func renderHieraYAML(cluster *openvoxv1alpha1.VoxCluster) string {
+	role := encRoleParam
+	if encMode(cluster) == encModeNone {
+		role = "trusted.extensions.pp_role"
+	}
+	return strings.ReplaceAll(hieraYAMLTemplate, "@ROLE@", "%{"+role+"}")
+}
+
+const hieraYAMLTemplate = `---
 version: 5
 defaults:
   datadir: /etc/puppetlabs/puppet/hiera-secrets
@@ -232,7 +267,7 @@ hierarchy:
   - name: "Per-node Kubernetes Secrets & Certificates"
     path: "nodes_%{trusted.certname}.yaml"
   - name: "Role-scoped Kubernetes Secrets"
-    path: "roles_%{role}.yaml"
+    path: "roles_@ROLE@.yaml"
   - name: "Common Cluster Kubernetes Secrets"
     path: "common.yaml"
 `
@@ -401,7 +436,7 @@ puppetlabs.trapperkeeper.services.watcher.filesystem-watch-service/filesystem-wa
 			"routes.yaml":         routesYAML,
 			"enc.sh":              renderENCScript(cluster),
 			"enc-default.yaml":    string(renderDefaultENC(cluster)),
-			"hiera.yaml":          hieraYAML,
+			"hiera.yaml":          renderHieraYAML(cluster),
 			"bootstrap-server.sh": renderBootstrapServerScript(certname),
 		},
 	}
