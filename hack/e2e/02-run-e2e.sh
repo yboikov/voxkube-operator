@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the repeatable 14-stage VoxKube E2E test suite against a k3s cluster
+# Runs the repeatable 16-stage VoxKube E2E test suite against a k3s cluster
 # with an external Docker openvox-agent container and a self-contained Git HTTP+SSH server.
 set -euo pipefail
 
@@ -9,6 +9,7 @@ NAMESPACE="${NAMESPACE:-openvox}"
 INFRA_NS="${INFRA_NS:-e2e-infra}"
 CLUSTER="${CLUSTER:-e2e}"
 AGENT_CONTAINER="voxkube-e2e-agent-ext"
+SURVIVE_CONTAINER="voxkube-e2e-agent-survive"
 AGENT_CERTNAME="web01.e2e.local"
 VPS_IP="${VPS_IP:-$(hostname -I | awk '{print $1}')}"
 
@@ -67,7 +68,7 @@ wait_for() {
 
 cleanup_before_run() {
   log "Cleaning up any previous E2E run state (idempotent reset)"
-  docker rm -f "${AGENT_CONTAINER}" >/dev/null 2>&1 || true
+  docker rm -f "${AGENT_CONTAINER}" "${SURVIVE_CONTAINER}" >/dev/null 2>&1 || true
   # Delete VoxCluster FIRST so autoCreateVoxNode cannot recreate VoxNodes during teardown
   kubectl -n "${NAMESPACE}" delete voxdiscovery --all --ignore-not-found --timeout=30s >/dev/null 2>&1 || true
   kubectl -n "${NAMESPACE}" delete voxcluster "${CLUSTER}" --ignore-not-found --timeout=60s >/dev/null 2>&1 || true
@@ -274,6 +275,16 @@ HIERA_CAP_REASON=$(kubectl -n "${NAMESPACE}" get vc "${CLUSTER}" -o jsonpath='{.
 assert_eq "Initial status.hieraSecrets.shards" "${HIERA_SHARDS_INIT}" "1"
 assert_eq "HieraSecretsCapacity condition reason" "${HIERA_CAP_REASON}" "WithinLimit"
 
+# Verify OpenVox pinned package versions in server and DB images
+EXPECTED_OPENVOX_VERSION="${EXPECTED_OPENVOX_VERSION:-8.19.0}"
+if [ -n "${EXPECTED_OPENVOX_VERSION}" ] && [ -z "${SERVER_IMAGE:-}" ]; then
+  SRV_PKGS=$(kubectl -n "${NAMESPACE}" exec "${SRV_POD_FIRST}" -c openvox-server -- cat /usr/share/voxkube/openvox-packages.txt 2>/dev/null || true)
+  DB_PKGS=$(kubectl -n "${NAMESPACE}" exec "${DB_POD}" -c openvox-db -- cat /usr/share/voxkube/openvox-packages.txt 2>/dev/null || true)
+  assert_contains "Server image includes openvox-server-${EXPECTED_OPENVOX_VERSION}" "${SRV_PKGS}" "openvox-server-${EXPECTED_OPENVOX_VERSION}"
+  assert_contains "Server image includes openvoxdb-termini-${EXPECTED_OPENVOX_VERSION}" "${SRV_PKGS}" "openvoxdb-termini-${EXPECTED_OPENVOX_VERSION}"
+  assert_contains "DB image includes openvoxdb-${EXPECTED_OPENVOX_VERSION}" "${DB_PKGS}" "openvoxdb-${EXPECTED_OPENVOX_VERSION}"
+fi
+
 log "4. Starting external Docker openvox-agent container (${AGENT_CONTAINER}) & testing CSR + pp_role + autoCreateVoxNode"
 docker run -d --name "${AGENT_CONTAINER}" \
   --add-host "puppet.e2e.local:${VPS_IP}" \
@@ -350,7 +361,10 @@ assert_contains "Real SHA256 fingerprint populated" "${FP}" ":"
 
 ENC_YAML=$(kubectl -n "${NAMESPACE}" get cm "${CLUSTER}-enc-nodes" -o json | jq -r ".data[\"${AGENT_CERTNAME}.yaml\"] // empty")
 assert_contains "ENC has pp_role fallback role: webserver" "${ENC_YAML}" "role: webserver"
+assert_contains "ENC has explicit voxkube_role: webserver" "${ENC_YAML}" "voxkube_role: webserver"
 assert_contains "ENC has class profile::nginx" "${ENC_YAML}" "profile::nginx"
+HIERA_YAML=$(kubectl -n "${NAMESPACE}" get cm "${CLUSTER}-server-config" -o jsonpath='{.data.hiera\.yaml}')
+assert_contains "hiera.yaml selects role-scoped Hiera via voxkube_role" "${HIERA_YAML}" "roles_%{voxkube_role}.yaml"
 
 HIERA_ROLE=$(kubectl -n "${NAMESPACE}" get secret "${CLUSTER}-hiera-secrets" -o jsonpath='{.data.roles_webserver\.yaml}' | base64 -d)
 assert_contains "Hiera roles_webserver.yaml has secret_token" "${HIERA_ROLE}" "secret_token: super-secret-e2e-value"
@@ -399,6 +413,96 @@ DB_AGENT_CODE=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
   "https://${CLUSTER}-db:8081/pdb/query/v4/nodes" || true)
 rm -rf "${AGENT_TLS_TMP}"
 assert_eq "OpenVox DB certificate-allowlist rejects agent cert on mTLS 8081 (HTTP 403)" "${DB_AGENT_CODE}" "403"
+
+# Verify live kube-apiserver CRD CEL validation + DuplicateCertname / ReservedCertname runtime guards
+if kubectl -n "${NAMESPACE}" apply --dry-run=server -f - >/dev/null 2>&1 <<EOF
+apiVersion: voxkube.io/v1alpha1
+kind: VoxNode
+metadata:
+  name: bad-upper
+spec:
+  clusterRef: ${CLUSTER}
+  certname: Web01.E2E.Local
+EOF
+then
+  fail "CRD schema unexpectedly accepted uppercase certname"
+else
+  pass "CRD schema rejected uppercase certname on kube-apiserver"
+fi
+
+if kubectl -n "${NAMESPACE}" patch vn "${AGENT_CERTNAME}" --type=merge -p '{"spec":{"certname":"renamed.e2e.local"}}' >/dev/null 2>&1; then
+  fail "CRD CEL rule unexpectedly allowed mutating VoxNode.spec.certname"
+else
+  pass "CRD CEL rule rejected mutating VoxNode.spec.certname"
+fi
+
+if kubectl -n "${NAMESPACE}" apply --dry-run=server -f - >/dev/null 2>&1 <<EOF
+apiVersion: voxkube.io/v1alpha1
+kind: VoxCluster
+metadata:
+  name: bad-psk
+spec:
+  ca:
+    autosignMode: psk
+EOF
+then
+  fail "CRD CEL rule unexpectedly accepted autosignMode=psk without pskSecretRef"
+else
+  pass "CRD CEL rule rejected autosignMode=psk without pskSecretRef"
+fi
+
+if kubectl -n "${NAMESPACE}" apply --dry-run=server -f - >/dev/null 2>&1 <<EOF
+apiVersion: voxkube.io/v1alpha1
+kind: VoxCluster
+metadata:
+  name: bad-ext-pg
+spec:
+  database:
+    postgres:
+      mode: external
+EOF
+then
+  fail "CRD CEL rule unexpectedly accepted external postgres without host/credentialsSecretRef"
+else
+  pass "CRD CEL rule rejected external postgres without host/credentialsSecretRef"
+fi
+
+# DuplicateCertname guard: second VoxNode for web01.e2e.local must stay inert and delete without cleaning owner
+kubectl -n "${NAMESPACE}" apply -f - <<EOF
+apiVersion: voxkube.io/v1alpha1
+kind: VoxNode
+metadata:
+  name: dup-web01
+spec:
+  clusterRef: ${CLUSTER}
+  certname: ${AGENT_CERTNAME}
+  state: Active
+EOF
+if wait_for "Duplicate VoxNode reported DuplicateCertname" 30 "[ \"\$(kubectl -n ${NAMESPACE} get vn dup-web01 -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].reason}')\" = 'DuplicateCertname' ]"; then
+  pass "Duplicate VoxNode rejected with DuplicateCertname"
+fi
+kubectl -n "${NAMESPACE}" delete vn dup-web01 --timeout=30s >/dev/null
+OWNER_PHASE=$(kubectl -n "${NAMESPACE}" get vn "${AGENT_CERTNAME}" -o jsonpath='{.status.phase}')
+assert_eq "Deleting duplicate VoxNode left owning VoxNode Active" "${OWNER_PHASE}" "Active"
+
+# ReservedCertname CEL guard (#67): *.svc / *.svc.cluster.local rejected at admission by kube-apiserver
+for reserved_cn in "${CLUSTER}.${NAMESPACE}.svc" "x.svc.cluster.local"; do
+  if kubectl -n "${NAMESPACE}" apply --dry-run=server -f - >/dev/null 2>&1 <<EOF
+apiVersion: voxkube.io/v1alpha1
+kind: VoxNode
+metadata:
+  name: reserved-svc
+spec:
+  clusterRef: ${CLUSTER}
+  certname: ${reserved_cn}
+  state: Active
+EOF
+  then
+    fail "CRD CEL rule unexpectedly accepted reserved certname ${reserved_cn}"
+  else
+    pass "CRD CEL rule rejected reserved certname ${reserved_cn} on kube-apiserver"
+  fi
+done
 
 log "6. Testing Git/g10k code sync: httpsToken + synchronizedRollout + Hiera Sensitive + sync-now"
 kubectl -n "${NAMESPACE}" patch vc "${CLUSTER}" --type=merge -p "{
@@ -797,13 +901,79 @@ if wait_for "Held VoxNode paused-del.e2e.local cleaned and deleted after unpause
   pass "Held VoxNode paused-del.e2e.local cleaned up and released on unpause"
 fi
 
-log "11. Testing VoxNode Revocation -> ENC/Hiera removal -> CRL sync"
+log "11. Testing VoxNode Revocation -> ENC/Hiera removal -> CRL sync & rollout even while reconcile fails (#69, #73) -> live TLS rejection"
+AGENT_SERIAL=$(docker exec "${AGENT_CONTAINER}" openssl x509 -in "/etc/puppetlabs/puppet/ssl/certs/${AGENT_CERTNAME}.pem" -serial -noout | cut -d= -f2 | tr '[:lower:]' '[:upper:]' | sed 's/^0*//')
+CRL_HASH_BEFORE=$(kubectl -n "${NAMESPACE}" get deploy "${CLUSTER}-server" -o jsonpath='{.spec.template.metadata.annotations.voxkube\.io/crl-hash}')
+TLS_HASH_BEFORE=$(kubectl -n "${NAMESPACE}" get deploy "${CLUSTER}-server" -o jsonpath='{.spec.template.metadata.annotations.voxkube\.io/tls-hash}')
+if [ -n "${CRL_HASH_BEFORE}" ]; then
+  pass "Compiler Deployment carries voxkube.io/crl-hash before revocation (=${CRL_HASH_BEFORE:0:12})"
+else
+  fail "Compiler Deployment missing voxkube.io/crl-hash annotation!"
+fi
+DB_CRL_HASH=$(kubectl -n "${NAMESPACE}" get deploy "${CLUSTER}-db" -o jsonpath='{.spec.template.metadata.annotations.voxkube\.io/crl-hash}')
+assert_eq "DB Deployment omits voxkube.io/crl-hash when certificateAllowlist is empty" "${DB_CRL_HASH}" ""
+
+# Point code.git.credentialsSecretRef at a missing Secret so reconcileCode fails, then revoke a node:
+# rollPodsOnNewCRL (#73) must still update voxkube.io/crl-hash on the compilers.
+kubectl -n "${NAMESPACE}" patch vc "${CLUSTER}" --type=merge -p "{
+  \"spec\": {
+    \"code\": {
+      \"mode\": \"git\",
+      \"git\": {
+        \"remote\": \"http://git-server.${INFRA_NS}.svc.cluster.local:8080/git/control.git\",
+        \"authType\": \"httpsToken\",
+        \"credentialsSecretRef\": \"missing-git-creds\"
+      }
+    }
+  }
+}" >/dev/null
+if wait_for "VoxCluster Ready=False due to missing Git credentials Secret" 60 "[ \"\$(kubectl -n ${NAMESPACE} get vc ${CLUSTER} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}')\" = 'False' ]"; then
+  pass "VoxCluster reconcile failing (Ready=False) with missing Git credentials Secret"
+fi
+
 kubectl -n "${NAMESPACE}" patch vn "${AGENT_CERTNAME}" --type=merge -p '{"spec":{"state":"Revoked"}}'
 if wait_for "VoxNode Phase=Revoked" 60 "[ \"\$(kubectl -n ${NAMESPACE} get vn ${AGENT_CERTNAME} -o jsonpath='{.status.phase}')\" = 'Revoked' ]"; then
   pass "VoxNode transitioned to Phase=Revoked"
 fi
 ENC_AFTER_REVOKE=$(kubectl -n "${NAMESPACE}" get cm "${CLUSTER}-enc-nodes" -o jsonpath='{.data}')
 assert_not_contains "Revoked node removed from ENC ConfigMap" "${ENC_AFTER_REVOKE}" "${AGENT_CERTNAME}"
+
+# Trigger CRL sync and verify the revoked serial reaches <cluster>-server-tls and rolls compilers via voxkube.io/crl-hash
+# even while reconcileCode is failing.
+kubectl -n "${NAMESPACE}" annotate vc "${CLUSTER}" "voxkube.io/sync-now=crl-$(date +%s)" --overwrite >/dev/null
+if wait_for "Revoked serial ${AGENT_SERIAL} synced into ${CLUSTER}-server-tls crl.pem" 60 "kubectl -n ${NAMESPACE} get secret ${CLUSTER}-server-tls -o jsonpath='{.data.crl\.pem}' | base64 -d | openssl crl -text -noout | grep -qiE 'Serial Number: 0*${AGENT_SERIAL}\$'"; then
+  pass "Revoked serial ${AGENT_SERIAL} synced into ${CLUSTER}-server-tls crl.pem"
+fi
+if wait_for "Compiler Deployment voxkube.io/crl-hash updated despite failing reconcile" 45 "[ \"\$(kubectl -n ${NAMESPACE} get deploy ${CLUSTER}-server -o jsonpath='{.spec.template.metadata.annotations.voxkube\.io/crl-hash}')\" != '${CRL_HASH_BEFORE}' ]"; then
+  pass "Compiler Deployment voxkube.io/crl-hash changed on CRL update even while reconcileCode failed (#73)"
+fi
+TLS_HASH_AFTER=$(kubectl -n "${NAMESPACE}" get deploy "${CLUSTER}-server" -o jsonpath='{.spec.template.metadata.annotations.voxkube\.io/tls-hash}')
+assert_eq "Compiler Deployment voxkube.io/tls-hash unchanged on CRL rollout" "${TLS_HASH_AFTER}" "${TLS_HASH_BEFORE}"
+kubectl -n "${NAMESPACE}" rollout status "deployment/${CLUSTER}-server" --timeout=240s
+pass "Compilers rolled out with updated CRL"
+
+# Verify compilers actively reject the revoked agent's mTLS handshake
+REVOKE_RC=0
+REVOKE_OUT=$(docker exec "${AGENT_CONTAINER}" /opt/puppetlabs/bin/puppet agent -t 2>&1) || REVOKE_RC=$?
+if [ "${REVOKE_RC}" -ne 0 ] && [ "${REVOKE_RC}" -ne 2 ]; then
+  pass "Compilers rejected revoked agent mTLS connection (exit ${REVOKE_RC})"
+else
+  fail "Compilers STILL accepted revoked agent certificate after CRL rollout! Output: $(printf '%s' "${REVOKE_OUT}" | head -c 300)"
+fi
+# JDK JSSE/Jetty maps CertPathValidator CRL revocation failures to TLS alert certificate_unknown (or certificate_revoked)
+if grep -qiE "certificate revoked|alert certificate unknown|sslv3 alert" <<< "${REVOKE_OUT}"; then
+  pass "Revoked agent TLS handshake failed with expected certificate alert"
+else
+  fail "Revoked agent error did not report a TLS certificate alert: $(printf '%s' "${REVOKE_OUT}" | head -c 300)"
+fi
+assert_not_contains "Revoked agent received no compiled catalog" "${REVOKE_OUT}" "Applied catalog"
+
+# Restore valid Git credentials Secret and confirm VoxCluster recovers to Phase=Running
+kubectl -n "${NAMESPACE}" patch vc "${CLUSTER}" --type=merge -p '{"spec":{"code":{"git":{"credentialsSecretRef":"e2e-git-https"}}}}' >/dev/null
+if wait_for "VoxCluster recovered to Phase=Running after restoring Git credentials" 90 "[ \"\$(kubectl -n ${NAMESPACE} get vc ${CLUSTER} -o jsonpath='{.status.phase}')\" = 'Running' ]"; then
+  pass "VoxCluster recovered to Phase=Running after restoring Git credentials"
+fi
+kubectl -n "${NAMESPACE}" rollout status "deployment/${CLUSTER}-server" --timeout=240s
 
 log "12. Testing Finalizer hold (CleanupPending when CA down) & clean release when CA returns"
 kubectl -n "${NAMESPACE}" scale statefulset "${CLUSTER}-ca" --replicas=0 >/dev/null
@@ -861,16 +1031,22 @@ else
   fail "Ruby PSK autosign unexpectedly signed CSR with wrong pp_preshared_key!"
 fi
 
-# Valid pp_preshared_key must be autosigned immediately
-if docker run --rm \
+# Valid pp_preshared_key must be autosigned immediately (keep container for Stage 15 CA survival test)
+docker rm -f "${SURVIVE_CONTAINER}" >/dev/null 2>&1 || true
+docker run -d --name "${SURVIVE_CONTAINER}" \
+  --add-host "puppet.e2e.local:${VPS_IP}" \
   --add-host "puppet-ca.e2e.local:${VPS_IP}" \
-  voxkube-e2e-agent:el9 sh -eu -c "
+  voxkube-e2e-agent:el9 sleep infinity >/dev/null
+if docker exec "${SURVIVE_CONTAINER}" sh -eu -c "
 mkdir -p /etc/puppetlabs/puppet
 cat <<'CONF' > /etc/puppetlabs/puppet/puppet.conf
 [main]
 certname = psk-ok.e2e.local
+server = puppet.e2e.local
+serverport = ${SRV_PORT}
 ca_server = puppet-ca.e2e.local
 ca_port = ${CA_PORT}
+environment = production
 CONF
 cat <<'CSR' > /etc/puppetlabs/puppet/csr_attributes.yaml
 ---
@@ -911,8 +1087,108 @@ else
   fail "CA Secret or PVC missing after pruning!"
 fi
 
-# Clean up external Docker container
-docker rm -f "${AGENT_CONTAINER}" >/dev/null 2>&1 || true
+log "15. Testing CA survival across VoxCluster delete & recreate (existing agent runs without re-enrolling)"
+CA_FP_BEFORE=$(kubectl -n "${NAMESPACE}" get secret "${CLUSTER}-ca-tls" -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -fingerprint -sha256 -noout)
+kubectl -n "${NAMESPACE}" delete voxdiscovery --all --ignore-not-found --timeout=30s >/dev/null
+kubectl -n "${NAMESPACE}" delete voxcluster "${CLUSTER}" --wait=true --timeout=90s >/dev/null
+wait_for "deleted VoxCluster pods removed" 60 "[ -z \"\$(kubectl -n ${NAMESPACE} get pods -l app.kubernetes.io/instance=${CLUSTER} -o name 2>/dev/null)\" ]"
+
+if kubectl -n "${NAMESPACE}" get secret "${CLUSTER}-ca-tls" >/dev/null 2>&1 && kubectl -n "${NAMESPACE}" get pvc "${CLUSTER}-ca-data" >/dev/null 2>&1; then
+  pass "CA Secret and PVC survived full VoxCluster deletion"
+else
+  fail "CA Secret or PVC disappeared on VoxCluster deletion!"
+fi
+
+# Recreate a lean VoxCluster reusing the retained CA Secret + PVC
+kubectl -n "${NAMESPACE}" apply -f - <<EOF
+apiVersion: voxkube.io/v1alpha1
+kind: VoxCluster
+metadata:
+  name: ${CLUSTER}
+spec:
+  code:
+    mode: pvc
+  ca:
+    storageSize: 1Gi
+    autosignMode: voxnode
+    javaArgs: "-Xms256m -Xmx384m"
+  server:
+${SERVER_IMAGE_YAML}
+    replicas: 1
+    maxActiveInstances: 1
+    javaArgs: "-Xms512m -Xmx512m"
+    securityContext:
+      runAsUser: 1000720000
+      runAsGroup: 0
+  database:
+    enabled: false
+  hieraSecrets:
+    enabled: false
+  networking:
+    server:
+      externalHostname: puppet.e2e.local
+      serviceType: NodePort
+    ca:
+      externalHostname: puppet-ca.e2e.local
+      serviceType: NodePort
+EOF
+if wait_for "Recreated VoxCluster Phase=Running" 240 "[ \"\$(kubectl -n ${NAMESPACE} get vc ${CLUSTER} -o jsonpath='{.status.phase}')\" = 'Running' ]"; then
+  pass "Recreated VoxCluster reached Phase=Running reusing retained CA"
+fi
+CA_FP_AFTER=$(kubectl -n "${NAMESPACE}" get secret "${CLUSTER}-ca-tls" -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -fingerprint -sha256 -noout)
+assert_eq "Recreated VoxCluster kept identical CA certificate fingerprint" "${CA_FP_AFTER}" "${CA_FP_BEFORE}"
+
+SRV_EXT_URL2=$(kubectl -n "${NAMESPACE}" get vc "${CLUSTER}" -o jsonpath='{.status.serverExternalURL}')
+SRV_PORT2="${SRV_EXT_URL2##*:}"
+docker exec "${SURVIVE_CONTAINER}" sed -i "s/^serverport = .*/serverport = ${SRV_PORT2}/" /etc/puppetlabs/puppet/puppet.conf
+SURVIVE_RC=0
+SURVIVE_OUT=$(docker exec "${SURVIVE_CONTAINER}" /opt/puppetlabs/bin/puppet agent -t 2>&1) || SURVIVE_RC=$?
+if [ "${SURVIVE_RC}" -eq 0 ] || [ "${SURVIVE_RC}" -eq 2 ]; then
+  pass "Previously enrolled agent psk-ok.e2e.local ran cleanly against recreated VoxCluster without re-enrolling (exit ${SURVIVE_RC})"
+else
+  fail "Previously enrolled agent failed against recreated VoxCluster (exit ${SURVIVE_RC}): $(printf '%s' "${SURVIVE_OUT}" | head -c 300)"
+fi
+
+log "16. Testing lost CA Secret protection (#73): deleting ${CLUSTER}-ca-tls refuses to generate a second CA and restoring it heals the cluster"
+CA_BACKUP=$(mktemp)
+kubectl -n "${NAMESPACE}" get secret "${CLUSTER}-ca-tls" -o json | jq 'del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.managedFields)' > "${CA_BACKUP}"
+SRV_UID_BEFORE_LOSS=$(kubectl -n "${NAMESPACE}" get pod -l "app.kubernetes.io/instance=${CLUSTER},app.kubernetes.io/component=server" -o jsonpath='{.items[0].metadata.uid}')
+
+kubectl -n "${NAMESPACE}" delete secret "${CLUSTER}-ca-tls" >/dev/null
+kubectl -n "${NAMESPACE}" annotate vc "${CLUSTER}" "voxkube.io/sync-now=lost-ca-$(date +%s)" --overwrite >/dev/null
+
+if wait_for "VoxCluster Ready=False naming ${CLUSTER}-ca-data PVC" 60 "kubectl -n ${NAMESPACE} get vc ${CLUSTER} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].message}' | grep -qF '${CLUSTER}-ca-data'"; then
+  pass "VoxCluster Ready=False with instructions naming PVC ${CLUSTER}-ca-data"
+fi
+sleep 8
+if kubectl -n "${NAMESPACE}" get secret "${CLUSTER}-ca-tls" >/dev/null 2>&1; then
+  fail "Operator unexpectedly generated a new ${CLUSTER}-ca-tls Secret while ${CLUSTER}-ca-data PVC existed!"
+else
+  pass "Operator refused to generate a replacement ${CLUSTER}-ca-tls Secret"
+fi
+SRV_UID_DURING_LOSS=$(kubectl -n "${NAMESPACE}" get pod -l "app.kubernetes.io/instance=${CLUSTER},app.kubernetes.io/component=server" -o jsonpath='{.items[0].metadata.uid}')
+assert_eq "Compilers did NOT roll while ${CLUSTER}-ca-tls was missing" "${SRV_UID_DURING_LOSS}" "${SRV_UID_BEFORE_LOSS}"
+
+# Restore backed-up CA Secret and verify cluster recovers and enrolled agent still runs
+kubectl apply -f "${CA_BACKUP}" >/dev/null
+rm -f "${CA_BACKUP}"
+kubectl -n "${NAMESPACE}" annotate vc "${CLUSTER}" "voxkube.io/sync-now=restore-ca-$(date +%s)" --overwrite >/dev/null
+if wait_for "VoxCluster recovered to Phase=Running after restoring ${CLUSTER}-ca-tls" 90 "[ \"\$(kubectl -n ${NAMESPACE} get vc ${CLUSTER} -o jsonpath='{.status.phase}')\" = 'Running' ]"; then
+  pass "VoxCluster recovered to Phase=Running after restoring ${CLUSTER}-ca-tls"
+fi
+CA_FP_RESTORED=$(kubectl -n "${NAMESPACE}" get secret "${CLUSTER}-ca-tls" -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -fingerprint -sha256 -noout)
+assert_eq "Restored CA certificate fingerprint matches original" "${CA_FP_RESTORED}" "${CA_FP_BEFORE}"
+
+RESTORE_RC=0
+RESTORE_OUT=$(docker exec "${SURVIVE_CONTAINER}" /opt/puppetlabs/bin/puppet agent -t 2>&1) || RESTORE_RC=$?
+if [ "${RESTORE_RC}" -eq 0 ] || [ "${RESTORE_RC}" -eq 2 ]; then
+  pass "Enrolled agent psk-ok.e2e.local ran cleanly after CA Secret restore without re-enrolling (exit ${RESTORE_RC})"
+else
+  fail "Enrolled agent failed after CA Secret restore (exit ${RESTORE_RC}): $(printf '%s' "${RESTORE_OUT}" | head -c 300)"
+fi
+
+# Clean up external Docker containers
+docker rm -f "${AGENT_CONTAINER}" "${SURVIVE_CONTAINER}" >/dev/null 2>&1 || true
 
 printf '\n============================================================\n'
 printf '  E2E SUMMARY: %d passed, %d failed\n' "${PASS}" "${FAIL}"
