@@ -27,15 +27,27 @@ kubectl label namespace "${NAMESPACE}" \
   --overwrite
 
 # Apply release CRDs via server-side apply (as documented in README -> Upgrading)
-CRD_URL="https://github.com/yboikov/voxkube-operator/releases/download/v${VOXKUBE_VERSION}/voxkube-crds.yaml"
-echo "Applying CRDs from ${CRD_URL}..."
-curl -fsSL "${CRD_URL}" | kubectl apply --server-side --force-conflicts -f -
+if [ -n "${CRD_FILE:-}" ]; then
+  echo "Applying CRDs from local file ${CRD_FILE}..."
+  kubectl apply --server-side --force-conflicts -f "${CRD_FILE}"
+else
+  CRD_URL="https://github.com/yboikov/voxkube-operator/releases/download/v${VOXKUBE_VERSION}/voxkube-crds.yaml"
+  echo "Applying CRDs from ${CRD_URL}..."
+  curl -fsSL "${CRD_URL}" | kubectl apply --server-side --force-conflicts -f -
+fi
 
-helm upgrade --install voxkube-operator oci://ghcr.io/yboikov/charts/voxkube-operator \
-  --version "${VOXKUBE_VERSION}" \
-  --namespace "${NAMESPACE}" \
-  --set "metrics.nodeLabels={alerts,team}" \
-  --wait --timeout 180s
+if [ -n "${CHART_REF:-}" ]; then
+  helm upgrade --install voxkube-operator "${CHART_REF}" \
+    --namespace "${NAMESPACE}" \
+    --set "metrics.nodeLabels={alerts,team}" \
+    --wait --timeout 180s
+else
+  helm upgrade --install voxkube-operator oci://ghcr.io/yboikov/charts/voxkube-operator \
+    --version "${VOXKUBE_VERSION}" \
+    --namespace "${NAMESPACE}" \
+    --set "metrics.nodeLabels={alerts,team}" \
+    --wait --timeout 180s
+fi
 
 kubectl -n "${NAMESPACE}" rollout status deployment/voxkube-operator --timeout=120s
 kubectl -n "${NAMESPACE}" logs deployment/voxkube-operator --tail=10

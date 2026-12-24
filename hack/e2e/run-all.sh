@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the full repeatable VoxKube E2E workflow (bootstrap -> install -> 12-stage suite).
+# Runs the full repeatable VoxKube E2E workflow (bootstrap -> install -> 16-stage suite).
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
