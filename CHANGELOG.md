@@ -29,6 +29,8 @@ GitHub Releases also carry auto-generated notes from merged pull requests.
   certificate expiry and operator health.
 
 ### Fixed
+- Pinned `g10k` to `v0.11.0` in the `openvox-server` image (was `@latest`, which pulled `v0.12.0` whose Puppetfile
+  parser rejects standard `forge '...'` declarations, `voxpupuli/g10k#295`).
 - A lost `<cluster>-ca-tls` Secret is no longer replaced by a new CA while the CA's volume still exists; that locked out
   every enrolled agent. The operator now reports how to restore it.
 - Deleting a VoxNode with a reserved certname (`*.svc`, `*.svc.cluster.local`, `ReservedCertname`) no longer calls the
