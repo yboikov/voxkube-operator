@@ -8,6 +8,21 @@ GitHub Releases also carry auto-generated notes from merged pull requests.
 
 ## [Unreleased]
 
+## [0.3.2]
+
+Security and hardening release: revocations reach running compilers (#69), OpenVox 8.19.0, and protection against
+losing the CA. No breaking API changes.
+
+**Upgrade notes:**
+- Apply the 0.3.2 CRDs before upgrading the operator (README → "Applying a new release"): `VoxNode` gains a validation
+  rule for reserved certnames.
+- The compilers roll once. The CA and OpenVox DB pods restart for OpenVox 8.19.0, so signing certificates and storing
+  reports pause briefly.
+- If you pin `server.image` or `database.image`, change both to `8.19.0`.
+- If you use `hiera-scope: role` Secrets, check that every machine that needs one has a role (see Security below).
+- If you ran v0.3.2-rc.2 or rc.3, nodes may have cached an earlier `openvox-server:8.19.0` with a broken `g10k`. Use the
+  immutable `8.19.0-<sha>` tag of this release, or set `server.imagePullPolicy: Always`.
+
 ### Security
 - Revoked agent certificates stayed accepted by running compilers: OpenVox Server doesn't notice an updated Secret
   volume, and the operator relied on its in-place CRL reload. A CRL change (revocation, decommission or deletion of a VoxNode) now rolls the
@@ -31,6 +46,8 @@ GitHub Releases also carry auto-generated notes from merged pull requests.
 ### Fixed
 - Pinned `g10k` to `v0.11.0` in the `openvox-server` image (was `@latest`, which pulled `v0.12.0` whose Puppetfile
   parser rejects standard `forge '...'` declarations, `voxpupuli/g10k#295`).
+  This also affects the `openvox-server:8.18.0` images from the weekly rebuilds since 2026-11-30: with such a
+  Puppetfile, code sync fails and new compiler pods don't start. Upgrading to 0.3.2 fixes it.
 - A lost `<cluster>-ca-tls` Secret is no longer replaced by a new CA while the CA's volume still exists; that locked out
   every enrolled agent. The operator now reports how to restore it.
 - Deleting a VoxNode with a reserved certname (`*.svc`, `*.svc.cluster.local`, `ReservedCertname`) no longer calls the

@@ -14,7 +14,7 @@ Copy `hack/e2e/` to your test host (or clone the repo on it) and run:
 
 ```bash
 # Test a full release:
-VOXKUBE_VERSION=0.3.1 ./hack/e2e/run-all.sh
+VOXKUBE_VERSION=0.3.2 ./hack/e2e/run-all.sh
 
 # Test a pre-release that also changed images/openvox-server/ (override the server image tag):
 VOXKUBE_VERSION=0.3.2-rc.1 \
@@ -41,13 +41,13 @@ Or run stages individually:
    - Disabled component pruning (`database.enabled=false`, `hieraSecrets.enabled=false`), DB/scraper expiry metric cleanup, and CA retention (`<cluster>-ca-tls` and `<cluster>-ca-data`)
    - CA survival across full `VoxCluster` deletion and recreation (existing enrolled agent keeps running without re-enrolling)
    - Lost CA Secret protection: deleting `<cluster>-ca-tls` while `<cluster>-ca-data` exists sets `Ready=False` naming the PVC, refuses to generate a second CA, does not roll compilers, and heals cleanly when the backed-up Secret is restored
-4. `03-test-upgrade.sh` — in-place upgrade gate (`FROM_VERSION=0.3.1 TO_VERSION=0.3.2-rc.2 bash hack/e2e/03-test-upgrade.sh`): installs the previous release, enrolls an agent, server-side applies new CRDs + `helm upgrade`, waits for CA/DB/compiler rollouts, and verifies zero-re-enrollment continuity and zero operator errors.
+4. `03-test-upgrade.sh` — in-place upgrade gate (`FROM_VERSION=0.3.1 TO_VERSION=0.3.2 bash hack/e2e/03-test-upgrade.sh`): installs the previous release, enrolls an agent, server-side applies new CRDs + `helm upgrade`, waits for CA/DB/compiler rollouts, and verifies zero-re-enrollment continuity and zero operator errors.
 
 ## Environment Variables
 
 | Variable | Default | Description |
 |---|---|---|
-| `VOXKUBE_VERSION` | `Chart.yaml` version (or `0.3.1`) | Operator chart & CRD release version (without leading `v`) |
+| `VOXKUBE_VERSION` | `Chart.yaml` version (or `0.3.2`) | Operator chart & CRD release version (without leading `v`) |
 | `SERVER_IMAGE` | *(chart/operator default)* | Optional override for `VoxCluster.spec.server.image` |
 | `EXPECTED_OPENVOX_VERSION` | `8.19.0` | Expected OpenVox RPM version checked in `/usr/share/voxkube/openvox-packages.txt` (empty to skip) |
 | `CRD_FILE` | *(download from GitHub Release)* | Optional local CRD bundle path for `01-install-operator.sh` |
