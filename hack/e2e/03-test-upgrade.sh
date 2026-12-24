@@ -3,7 +3,7 @@
 # with an enrolled external openvox-agent container.
 #
 # Usage:
-#   FROM_VERSION=0.3.0 TO_VERSION=0.3.1 bash hack/e2e/03-test-upgrade.sh
+#   FROM_VERSION=0.3.1 TO_VERSION=0.3.2 bash hack/e2e/03-test-upgrade.sh
 set -euo pipefail
 
 export KUBECONFIG="${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
@@ -12,7 +12,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 NAMESPACE="${NAMESPACE:-openvox}"
 CLUSTER="${CLUSTER:-e2e-upg}"
 FROM_VERSION="${FROM_VERSION:-0.3.1}"
-TO_VERSION="${TO_VERSION:-0.3.2-rc.1}"
+TO_VERSION="${TO_VERSION:-0.3.2}"
 EXPECT_NO_ROLLOUT="${EXPECT_NO_ROLLOUT:-false}"
 AGENT_CONTAINER="voxkube-e2e-agent-upg"
 AGENT_CERTNAME="upgrade01.e2e.local"
