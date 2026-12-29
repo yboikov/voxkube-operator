@@ -34,7 +34,7 @@ func TestPinnedOpenVoxVersionsAreConsistent(t *testing.T) {
 	expectAll("images/openvox-server/Containerfile", `ARG OPENVOX_SERVER_VERSION=(\S+)`, server)
 	expectAll("images/openvox-server/Containerfile", `ARG OPENVOXDB_VERSION=(\S+)`, db)
 	expectAll("images/openvox-db/Containerfile", `ARG OPENVOXDB_VERSION=(\S+)`, db)
-	for _, f := range []string{"charts/voxkube-operator/values.yaml", "charts/voxkube-operator/templates/voxcluster.yaml"} {
+	for _, f := range []string{"charts/voxkube-operator/values.yaml", "charts/voxkube-operator/templates/voxcluster.yaml", "charts/voxkube-operator/Chart.yaml"} {
 		expectAll(f, `ghcr\.io/yboikov/openvox-server:(\d+\.\d+\.\d+)`, server)
 		expectAll(f, `ghcr\.io/yboikov/openvox-db:(\d+\.\d+\.\d+)`, db)
 	}
@@ -60,6 +60,10 @@ func TestChartVersionMatchesAppVersion(t *testing.T) {
 	}
 	if version[1] != appVersion[1] {
 		t.Errorf("Chart.yaml version %s != appVersion %s; bump both together", version[1], appVersion[1])
+	}
+	image := regexp.MustCompile(`ghcr\.io/yboikov/voxkube-operator:(\S+)`).FindStringSubmatch(string(b))
+	if image == nil || image[1] != version[1] {
+		t.Errorf("the operator image in the artifacthub.io/images annotation must use the chart version %s, got %v", version[1], image)
 	}
 	if !regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`).MatchString(version[1]) {
 		t.Errorf("Chart.yaml version %q is not SemVer", version[1])
