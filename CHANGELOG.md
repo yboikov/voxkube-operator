@@ -8,6 +8,9 @@ GitHub Releases also carry auto-generated notes from merged pull requests.
 
 ## [Unreleased]
 
+### Added
+- Artifact Hub metadata in the Helm chart: README, icon, links, image list and pre-release marker.
+
 ## [0.3.2]
 
 Security and hardening release: revocations reach running compilers (#69), OpenVox 8.19.0, and protection against

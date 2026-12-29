@@ -4,7 +4,10 @@ description: VoxKube - OpenShift & Kubernetes-native Operator for OpenVox and Pu
 type: application
 version: 0.3.2
 appVersion: "0.3.2"
-home: https://github.com/yboikov/voxkube-operator
+home: https://voxkube.io/
+icon: https://voxkube.io/assets/logo.svg
+sources:
+  - https://github.com/yboikov/voxkube-operator
 keywords:
   - voxkube
   - openvox
@@ -17,6 +20,30 @@ keywords:
 annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/operator: "true"
+  artifacthub.io/operatorCapabilities: seamless upgrades
+  artifacthub.io/category: integration-delivery
+  # The release workflow sets this to "true" and the operator tag below to the tag version for pre-releases.
+  artifacthub.io/prerelease: "false"
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://github.com/yboikov/voxkube-operator#readme
+    - name: Changelog
+      url: https://github.com/yboikov/voxkube-operator/blob/main/CHANGELOG.md
+    - name: support
+      url: https://github.com/yboikov/voxkube-operator/issues
+  artifacthub.io/images: |
+    - name: voxkube-operator
+      image: ghcr.io/yboikov/voxkube-operator:0.3.2
+      platforms:
+        - linux/amd64
+    - name: openvox-server
+      image: ghcr.io/yboikov/openvox-server:8.19.0
+      platforms:
+        - linux/amd64
+    - name: openvox-db
+      image: ghcr.io/yboikov/openvox-db:8.19.0
+      platforms:
+        - linux/amd64
   artifacthub.io/crds: |
     - kind: VoxCluster
       version: v1alpha1

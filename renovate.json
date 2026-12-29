@@ -27,7 +27,7 @@
     {
       "customType": "regex",
       "description": "OpenVox Server image tag in the chart and README",
-      "managerFilePatterns": ["/^charts/voxkube-operator/(values\\.yaml|templates/voxcluster\\.yaml)$/", "/^README\\.md$/"],
+      "managerFilePatterns": ["/^charts/voxkube-operator/(Chart\\.yaml|values\\.yaml|templates/voxcluster\\.yaml)$/", "/^README\\.md$/"],
       "matchStrings": ["ghcr\\.io/yboikov/openvox-server:(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "OpenVoxProject/openvox-server"
@@ -35,7 +35,7 @@
     {
       "customType": "regex",
       "description": "OpenVox DB image tag in the chart and README",
-      "managerFilePatterns": ["/^charts/voxkube-operator/(values\\.yaml|templates/voxcluster\\.yaml)$/", "/^README\\.md$/"],
+      "managerFilePatterns": ["/^charts/voxkube-operator/(Chart\\.yaml|values\\.yaml|templates/voxcluster\\.yaml)$/", "/^README\\.md$/"],
       "matchStrings": ["ghcr\\.io/yboikov/openvox-db:(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "OpenVoxProject/openvoxdb"

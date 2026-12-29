@@ -314,12 +314,30 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             # Pre-release: the chart is packaged as the tag version and installs the matching operator image.
+            sed -i -E \
+              -e 's#(artifacthub.io/prerelease:) "false"#\1 "true"#' \
+              -e "s#(ghcr.io/yboikov/voxkube-operator:)[^[:space:]]+#\1${GITHUB_REF_NAME#v}#" \
+              charts/voxkube-operator/Chart.yaml
             helm package charts/voxkube-operator --destination dist --version "${GITHUB_REF_NAME#v}" --app-version "${GITHUB_REF_NAME#v}"
           else
             helm package charts/voxkube-operator --destination dist
           fi
           helm push dist/voxkube-operator-*.tgz "oci://ghcr.io/${{ github.repository_owner }}/charts"
           cat config/crd/bases/*.yaml > dist/voxkube-crds.yaml
+
+      # Artifact Hub reads the repository metadata (verified publisher) from the special tag "artifacthub.io".
+      - name: Set up ORAS
+        if: hashFiles('charts/artifacthub-repo.yml') != ''
+        uses: oras-project/setup-oras@v1
+
+      - name: Push the Artifact Hub repository metadata
+        if: hashFiles('charts/artifacthub-repo.yml') != ''
+        working-directory: charts
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+          oras push "ghcr.io/${{ github.repository_owner }}/charts/voxkube-operator:artifacthub.io" \
+            --config /dev/null:application/vnd.cncf.artifacthub.config.v1+yaml \
+            artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml
 
       # Works both for tags pushed from the CLI (creates the release) and for releases created in the
       # GitHub UI, which create the tag themselves (attaches the assets to the existing release).
