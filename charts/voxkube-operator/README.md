@@ -60,7 +60,7 @@ Helm doesn't update CRDs. Apply the ones of the new release **before** upgrading
 VERSION=X.Y.Z # the new chart version
 kubectl apply --server-side --force-conflicts \
   -f "https://github.com/yboikov/voxkube-operator/releases/download/v${VERSION}/voxkube-crds.yaml"
-helm upgrade voxkube-operator oci://ghcr.io/yboikov/charts/voxkube-operator --version "${VERSION}" -n openvox --reuse-values
+helm upgrade voxkube-operator oci://ghcr.io/yboikov/charts/voxkube-operator --version "${VERSION}" -n openvox --reset-then-reuse-values
 ```
 
 Argo CD applies the chart's CRDs on every sync; use `ServerSideApply=true`. Uninstalling the chart keeps the CRDs.
